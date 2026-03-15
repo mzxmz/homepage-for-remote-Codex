@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Codex Stream Bridge</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --card: rgba(255, 251, 245, 0.88);
+      --line: rgba(58, 46, 36, 0.18);
+      --ink: #1f1a17;
+      --muted: #6b5e53;
+      --accent: #b24a2f;
+      --accent-strong: #8d321d;
+      --accent-soft: rgba(178, 74, 47, 0.12);
+      --ok: #0b6e4f;
+      --warn: #8a5b00;
+      --error: #a11d33;
+      --mono: "Cascadia Code", "Consolas", monospace;
+      --sans: "Segoe UI", "Trebuchet MS", sans-serif;
+      --shadow: 0 24px 60px rgba(60, 44, 22, 0.16);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--sans);
+      color: var(--ink);
+      background:
+        radial-gradient(circle at top left, rgba(210, 117, 61, 0.22), transparent 34%),
+        radial-gradient(circle at bottom right, rgba(71, 120, 112, 0.18), transparent 30%),
+        linear-gradient(160deg, #f6efe4 0%, #efe6da 55%, #e8ddd0 100%);
+    }
+
+    .shell {
+      width: min(1120px, calc(100vw - 32px));
+      margin: 24px auto;
+      display: grid;
+      gap: 18px;
+    }
+
+    .hero,
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(10px);
+    }
+
+    .hero {
+      padding: 24px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .eyebrow {
+      margin: 0;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.18em;
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(28px, 5vw, 46px);
+      line-height: 1;
+      letter-spacing: -0.03em;
+    }
+
+    .hero p {
+      margin: 0;
+      color: var(--muted);
+      max-width: 72ch;
+      line-height: 1.6;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 18px;
+    }
+
+    .panel {
+      padding: 18px;
+    }
+
+    .panel h2 {
+      margin: 0 0 12px;
+      font-size: 18px;
+    }
+
+    .meta {
+      display: grid;
+      gap: 10px;
+      font-size: 14px;
+    }
+
+    .meta-item {
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.55);
+      border: 1px solid rgba(58, 46, 36, 0.08);
+    }
+
+    .meta-label {
+      display: block;
+      margin-bottom: 4px;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--muted);
+    }
+
+    .meta-value {
+      font-family: var(--mono);
+      word-break: break-word;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+
+    .field {
+      margin-bottom: 14px;
+    }
+
+    input,
+    textarea,
+    button {
+      width: 100%;
+      font: inherit;
+      border-radius: 14px;
+      border: 1px solid var(--line);
+    }
+
+    input,
+    textarea {
+      padding: 14px;
+      background: rgba(255, 255, 255, 0.75);
+      color: var(--ink);
+    }
+
+    textarea {
+      min-height: 190px;
+      resize: vertical;
+      line-height: 1.55;
+    }
+
+    input:focus,
+    textarea:focus {
+      outline: 2px solid rgba(178, 74, 47, 0.22);
+      border-color: var(--accent);
+    }
+
+    .actions {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+    }
+
+    .actions button {
+      width: auto;
+      min-width: 132px;
+      padding: 12px 18px;
+      cursor: pointer;
+      transition: transform 0.16s ease, opacity 0.16s ease;
+    }
+
+    .primary {
+      background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+      color: #fff8f3;
+      border: none;
+    }
+
+    .secondary {
+      background: rgba(255, 255, 255, 0.72);
+      color: var(--ink);
+    }
+
+    .actions button:hover:enabled {
+      transform: translateY(-1px);
+    }
+
+    .actions button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .status {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      font-size: 14px;
+      background: var(--accent-soft);
+      color: var(--accent-strong);
+    }
+
+    .stream {
+      min-height: 340px;
+      padding: 18px;
+      border-radius: 18px;
+      background: #151311;
+      color: #f5efe8;
+      font-family: var(--mono);
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .stream.is-empty {
+      color: rgba(245, 239, 232, 0.55);
+    }
+
+    .legend {
+      margin: 0 0 12px;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.6;
+    }
+
+    details {
+      margin-top: 16px;
+      border-top: 1px solid var(--line);
+      padding-top: 14px;
+    }
+
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    .log {
+      margin-top: 12px;
+      max-height: 240px;
+      overflow: auto;
+      padding: 14px;
+      border-radius: 14px;
+      background: rgba(36, 29, 24, 0.95);
+      color: #f6ebde;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .tips {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--muted);
+      line-height: 1.7;
+    }
+
+    .tips li + li {
+      margin-top: 6px;
+    }
+
+    .ok {
+      color: var(--ok);
+    }
+
+    .warn {
+      color: var(--warn);
+    }
+
+    .error {
+      color: var(--error);
+    }
+
+    @media (max-width: 900px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <section class="hero">
+      <p class="eyebrow">Local HTTP Bridge</p>
+      <h1>Codex streaming over plain <code>http.server</code></h1>
+      <p>
+        This page sends your prompt to the local Python server, the server starts
+        a local <code>codex exec</code> process, and the browser renders the
+        output incrementally as the response body arrives.
+      </p>
+    </section>
+
+    <section class="grid">
+      <div class="panel">
+        <h2>Prompt</h2>
+        <div class="field">
+          <label for="token">Auth token</label>
+          <input id="token" type="password" placeholder="Only needed if the server requires a token" />
+        </div>
+        <div class="field">
+          <label for="prompt">Prompt text</label>
+          <textarea id="prompt" spellcheck="false" placeholder="Describe the task you want local Codex to run."></textarea>
+        </div>
+        <div class="actions">
+          <button id="sendBtn" class="primary" type="button">Send Prompt</button>
+          <button id="stopBtn" class="secondary" type="button" disabled>Stop Stream</button>
+        </div>
+        <div id="status" class="status">Idle. Waiting for a prompt.</div>
+      </div>
+
+      <aside class="panel">
+        <h2>Runtime</h2>
+        <div class="meta">
+          <div class="meta-item">
+            <span class="meta-label">Codex launcher</span>
+            <span class="meta-value">__CODEX_DISPLAY__</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Server workdir</span>
+            <span class="meta-value">__WORKDIR__</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Sandbox mode</span>
+            <span class="meta-value">__SANDBOX_MODE__</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Model override</span>
+            <span class="meta-value">__MODEL_DISPLAY__</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">Auth required</span>
+            <span class="meta-value">__AUTH_REQUIRED__</span>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <section class="panel">
+      <h2>Streamed assistant output</h2>
+      <p class="legend">
+        The main box shows text extracted from Codex events. Open the raw event
+        log if you want to study the lower-level stream coming back from the CLI.
+      </p>
+      <div id="output" class="stream is-empty">Waiting for streamed output...</div>
+      <details>
+        <summary>Raw event log</summary>
+        <div id="log" class="log">No events yet.</div>
+      </details>
+    </section>
+
+    <section class="panel">
+      <h2>Notes</h2>
+      <ul class="tips">
+        <li>The browser talks HTTP to this page. The page never talks to Codex directly.</li>
+        <li>The Python server spawns a local child process and forwards stdout as a stream.</li>
+        <li>If you expose this server through a tunnel, set an auth token first.</li>
+        <li>Default sandbox mode is configurable through environment variables.</li>
+      </ul>
+    </section>
+  </main>
+
+  <script>
+    const promptInput = document.getElementById("prompt");
+    const tokenInput = document.getElementById("token");
+    const sendButton = document.getElementById("sendBtn");
+    const stopButton = document.getElementById("stopBtn");
+    const statusBox = document.getElementById("status");
+    const outputBox = document.getElementById("output");
+    const logBox = document.getElementById("log");
+
+    // Keep the auth token in localStorage to reduce repeated typing while you
+    // are testing through a browser. This is convenience storage, not security.
+    tokenInput.value = window.localStorage.getItem("codex-bridge-token") || "";
+    tokenInput.addEventListener("input", () => {
+      window.localStorage.setItem("codex-bridge-token", tokenInput.value);
+    });
+
+    let activeController = null;
+
+    function setStatus(text, tone) {
+      statusBox.textContent = text;
+      statusBox.className = "status";
+      if (tone) {
+        statusBox.classList.add(tone);
+      }
+    }
+
+    function resetOutput() {
+      outputBox.textContent = "";
+      outputBox.classList.remove("is-empty");
+      logBox.textContent = "";
+    }
+
+    function appendOutput(text) {
+      if (!text) {
+        return;
+      }
+      if (outputBox.classList.contains("is-empty")) {
+        outputBox.textContent = "";
+        outputBox.classList.remove("is-empty");
+      }
+      outputBox.textContent += text;
+    }
+
+    function appendLog(line) {
+      if (!line) {
+        return;
+      }
+      if (logBox.textContent === "No events yet.") {
+        logBox.textContent = "";
+      }
+      logBox.textContent += line + "\n";
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    function setBusy(isBusy) {
+      sendButton.disabled = isBusy;
+      stopButton.disabled = !isBusy;
+      promptInput.disabled = isBusy;
+    }
+
+    // The Python server uses an SSE-like framing:
+    //   event: some-name
+    //   data: {"json":"payload"}
+    //
+    // Blank lines split frames. fetch() gives us bytes, so we rebuild each
+    // frame manually as chunks arrive from the network.
+    function parseSseBlock(block) {
+      const lines = block.split("\n");
+      let eventName = "message";
+      const dataLines = [];
+
+      for (const line of lines) {
+        if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+
+      if (dataLines.length === 0) {
+        return null;
+      }
+
+      try {
+        return {
+          event: eventName,
+          data: JSON.parse(dataLines.join("\n")),
+        };
+      } catch (error) {
+        appendLog("Failed to parse server event: " + error.message);
+        return null;
+      }
+    }
+
+    function handleServerEvent(message) {
+      if (!message) {
+        return;
+      }
+
+      appendLog("[server:" + message.event + "] " + JSON.stringify(message.data));
+
+      if (message.event === "status") {
+        setStatus(message.data.message || "Streaming...", "warn");
+        return;
+      }
+
+      if (message.event === "assistant_delta") {
+        appendOutput(message.data.text || "");
+        return;
+      }
+
+      if (message.event === "error") {
+        appendOutput("\n[error] " + (message.data.message || "Unknown error") + "\n");
+        setStatus(message.data.message || "Server returned an error.", "error");
+        return;
+      }
+
+      if (message.event === "done") {
+        const exitCode = message.data.exit_code;
+        if (typeof exitCode === "number" && exitCode === 0) {
+          setStatus("Codex finished successfully.", "ok");
+        } else {
+          setStatus("Codex finished with a non-zero exit code.", "error");
+        }
+      }
+    }
+
+    async function sendPrompt() {
+      const prompt = promptInput.value.trim();
+      if (!prompt) {
+        setStatus("Prompt must not be empty.", "error");
+        promptInput.focus();
+        return;
+      }
+
+      resetOutput();
+      setBusy(true);
+      setStatus("Connecting to the local Python bridge...", "warn");
+
+      const controller = new AbortController();
+      activeController = controller;
+
+      try {
+        const headers = {
+          "Content-Type": "application/json",
+        };
+
+        if (tokenInput.value.trim()) {
+          headers["X-Auth-Token"] = tokenInput.value.trim();
+        }
+
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ prompt }),
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          const errorPayload = await response.json().catch(() => ({ detail: "Unknown server error." }));
+          throw new Error(errorPayload.detail || "HTTP " + response.status);
+        }
+
+        if (!response.body) {
+          throw new Error("ReadableStream is not available in this browser.");
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) {
+            break;
+          }
+
+          buffer += decoder.decode(value, { stream: true });
+
+          let boundary = buffer.indexOf("\n\n");
+          while (boundary >= 0) {
+            const block = buffer.slice(0, boundary).trim();
+            buffer = buffer.slice(boundary + 2);
+
+            if (block) {
+              handleServerEvent(parseSseBlock(block));
+            }
+
+            boundary = buffer.indexOf("\n\n");
+          }
+        }
+
+        if (buffer.trim()) {
+          handleServerEvent(parseSseBlock(buffer.trim()));
+        }
+      } catch (error) {
+        if (error.name === "AbortError") {
+          appendOutput("\n[stream stopped by browser]\n");
+          setStatus("Stream aborted by the browser.", "warn");
+        } else {
+          appendOutput("\n[error] " + error.message + "\n");
+          setStatus(error.message, "error");
+        }
+      } finally {
+        activeController = null;
+        setBusy(false);
+      }
+    }
+
+    sendButton.addEventListener("click", sendPrompt);
+
+    stopButton.addEventListener("click", () => {
+      if (activeController) {
+        activeController.abort();
+      }
+    });
+
+    promptInput.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !sendButton.disabled) {
+        event.preventDefault();
+        sendPrompt();
+      }
+    });
+  </script>
+</body>
+</html>
