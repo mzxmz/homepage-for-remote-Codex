@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -41,6 +42,8 @@ class RuntimeConfig:
     model: str
     codex_launcher: list[str] | None
     codex_display: str
+    tls_certfile: str
+    tls_keyfile: str
 
 
 def resolve_codex_launcher() -> tuple[list[str] | None, str]:
@@ -100,18 +103,20 @@ def load_runtime_config() -> RuntimeConfig:
         workdir=Path(os.getenv("CODEX_WORKDIR", project_root)).resolve(),
         page_path=project_root / "index.html",
         max_prompt_chars=int(os.getenv("CODEX_MAX_PROMPT_CHARS", "12000")),
-        auth_token=os.getenv("CODEX_WEB_TOKEN", ""),
+        auth_token=os.getenv("CODEX_WEB_TOKEN", "1q2w3e4r5"),
         sandbox_mode=os.getenv("CODEX_SANDBOX", "read-only"),
         model=os.getenv("CODEX_MODEL", "").strip(),
         codex_launcher=launcher,
         codex_display=display,
+        tls_certfile=os.getenv("CODEX_TLS_CERTFILE", "cert.pem").strip(),
+        tls_keyfile=os.getenv("CODEX_TLS_KEYFILE", "key.pem").strip(),
     )
 
 
 APP_CONFIG = load_runtime_config()
 
 
-def build_codex_command(config: RuntimeConfig) -> list[str]:
+def build_codex_command(config: RuntimeConfig, session_id: str | None) -> list[str]:
     """
     Build the Codex child-process command.
 
@@ -124,23 +129,35 @@ def build_codex_command(config: RuntimeConfig) -> list[str]:
             "Could not find a local Codex launcher. Set CODEX_BIN to an explicit path."
         )
 
-    command = [
-        *config.codex_launcher,
-        "exec",
-        "--skip-git-repo-check",
-        "--ephemeral",
-        "--color",
-        "never",
-        "--json",
-        "-C",
-        str(config.workdir),
-        "-s",
-        config.sandbox_mode,
-        "-",
-    ]
+    if session_id:
+        command = [
+            *config.codex_launcher,
+            "exec",
+            "resume",
+            "--skip-git-repo-check",
+            "--json",
+        ]
+    else:
+        command = [
+            *config.codex_launcher,
+            "exec",
+            "--skip-git-repo-check",
+            "--color",
+            "never",
+            "--json",
+            "-C",
+            str(config.workdir),
+            "-s",
+            config.sandbox_mode,
+        ]
 
     if config.model:
         command.extend(["-m", config.model])
+
+    if session_id:
+        command.extend([session_id, "-"])
+    else:
+        command.append("-")
 
     return command
 
@@ -252,6 +269,17 @@ class CodexBridgeHandler(BaseHTTPRequestHandler):
             return
 
         prompt = str(payload.get("prompt", "")).strip()
+        raw_new_session = payload.get("new_session", False)
+        if isinstance(raw_new_session, bool):
+            new_session = raw_new_session
+        else:
+            new_session = str(raw_new_session).strip().lower() in {"1", "true", "yes", "on"}
+        raw_session_id = payload.get("session_id", "")
+        if raw_session_id is None:
+            requested_session_id = ""
+        else:
+            requested_session_id = str(raw_session_id).strip()
+        session_id = None if new_session or not requested_session_id else requested_session_id
         if not prompt:
             self._send_json(HTTPStatus.BAD_REQUEST, {"detail": "Prompt must not be empty."})
             return
@@ -261,7 +289,7 @@ class CodexBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"detail": detail})
             return
 
-        self._stream_codex_response(prompt)
+        self._stream_codex_response(prompt, session_id)
 
     def _serve_index(self) -> None:
         """Read the HTML file, inject runtime values, and return it."""
@@ -293,7 +321,7 @@ class CodexBridgeHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _stream_codex_response(self, prompt: str) -> None:
+    def _stream_codex_response(self, prompt: str, session_id: str | None) -> None:
         """
         Launch Codex and forward its stdout to the browser as framed events.
 
@@ -308,7 +336,7 @@ class CodexBridgeHandler(BaseHTTPRequestHandler):
         process: subprocess.Popen[str] | None = None
 
         try:
-            command = build_codex_command(APP_CONFIG)
+            command = build_codex_command(APP_CONFIG, session_id)
 
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -316,7 +344,11 @@ class CodexBridgeHandler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
 
-            self._send_sse("status", {"message": "Starting local Codex process..."})
+            if session_id:
+                self._send_sse("session", {"session_id": session_id, "is_new": False})
+                self._send_sse("status", {"message": "Resuming existing Codex session..."})
+            else:
+                self._send_sse("status", {"message": "Starting new Codex session..."})
             self._send_sse("status", {"message": "Command: " + " ".join(command[:-1])})
 
             process = subprocess.Popen(
@@ -350,7 +382,7 @@ class CodexBridgeHandler(BaseHTTPRequestHandler):
                     self._send_sse("log", {"line": line})
                     continue
 
-                self._relay_codex_event(event)
+                self._relay_codex_event(event, session_id)
 
             exit_code = process.wait()
             self._send_sse("done", {"exit_code": exit_code})
@@ -369,11 +401,22 @@ class CodexBridgeHandler(BaseHTTPRequestHandler):
                 except subprocess.TimeoutExpired:
                     process.kill()
 
-    def _relay_codex_event(self, event: dict[str, Any]) -> None:
+    def _relay_codex_event(self, event: dict[str, Any], requested_session_id: str | None) -> None:
         """Map one Codex JSON event to browser-friendly stream events."""
 
         event_type = str(event.get("type", "unknown"))
         self._send_sse("log", {"line": json.dumps(event, ensure_ascii=False)})
+
+        if event_type == "thread.started":
+            thread_id = str(event.get("thread_id", "")).strip()
+            if thread_id:
+                self._send_sse(
+                    "session",
+                    {
+                        "session_id": thread_id,
+                        "is_new": requested_session_id is None or requested_session_id != thread_id,
+                    },
+                )
 
         if event_type == "thread.started":
             self._send_sse("status", {"message": "Codex created a new thread."})
@@ -497,6 +540,16 @@ def parse_args() -> argparse.Namespace:
         default=APP_CONFIG.port,
         help="Bind port. Default comes from CODEX_WEB_PORT or 8000.",
     )
+    parser.add_argument(
+        "--certfile",
+        default=APP_CONFIG.tls_certfile,
+        help="TLS certificate file for HTTPS. Default comes from CODEX_TLS_CERTFILE.",
+    )
+    parser.add_argument(
+        "--keyfile",
+        default=APP_CONFIG.tls_keyfile,
+        help="TLS private key file for HTTPS. Default comes from CODEX_TLS_KEYFILE.",
+    )
     return parser.parse_args()
 
 
@@ -504,10 +557,20 @@ def main() -> None:
     """Process entrypoint."""
 
     args = parse_args()
+
+    if not args.certfile or not args.keyfile:
+        raise SystemExit(
+            "HTTPS requires both certfile and keyfile. "
+            "Set CODEX_TLS_CERTFILE/CODEX_TLS_KEYFILE or pass --certfile/--keyfile."
+        )
+
     server = ThreadingHTTPServer((args.host, args.port), CodexBridgeHandler)
+    ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ssl_context.load_cert_chain(certfile=args.certfile, keyfile=args.keyfile)
+    server.socket = ssl_context.wrap_socket(server.socket, server_side=True)
 
     print("Codex stream bridge is listening.")
-    print(f"  URL: http://{args.host}:{args.port}")
+    print(f"  URL: https://{args.host}:{args.port}")
     print(f"  Workdir: {APP_CONFIG.workdir}")
     print(f"  Codex launcher: {APP_CONFIG.codex_display}")
     print(f"  Sandbox mode: {APP_CONFIG.sandbox_mode}")
